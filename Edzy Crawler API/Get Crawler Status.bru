@@ -1,0 +1,22 @@
+meta {
+  name: Get Crawler Status
+  type: http
+  seq: 8
+}
+
+get {
+  url: http://localhost:3000/api/crawler/status
+  body: none
+  auth: none
+}
+
+tests {
+  test("should return 200", function() {
+    expect(res.getStatus()).to.equal(200);
+  });
+  
+  test("should return crawler statistics", function() {
+    expect(res.getBody().data).to.be.an("object");
+    expect(res.getBody().data.totalPages).to.be.a("number");
+  });
+}

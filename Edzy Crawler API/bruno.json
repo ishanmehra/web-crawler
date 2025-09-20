@@ -1,0 +1,11 @@
+{
+  "version": "1",
+  "name": "Edzy Crawler API",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git"
+  ],
+  "size": 0.0043582916259765625,
+  "filesCount": 15
+}

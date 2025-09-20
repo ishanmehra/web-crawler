@@ -1,0 +1,19 @@
+meta {
+  name: Top-n
+  type: http
+  seq: 1
+}
+
+post {
+  url: http://localhost:3000/api/links/top-linked
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "url":"https://www.edzy.ai/",
+    "n": 5
+  }
+  
+}
