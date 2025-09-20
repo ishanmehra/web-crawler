@@ -1,22 +1,18 @@
-# Edzy AI Web Crawler - High Performance Backend
+# Edzy.ai Crawler Backend
 
-A high-performance Node.js web crawler built for Edzy.ai that can process thousands of pages efficiently with advanced link analysis and performance optimizations.
+A scalable, production-ready backend crawler for analyzing links on the Edzy.ai website. This application crawls the sitemap, extracts outgoing and incoming links for each page, and provides comprehensive API endpoints for link analysis.
 
 ## 🚀 Features
 
-- **Ultra-Fast Crawling**: Optimized for speed with 50 concurrent requests and smart processing
-- **Smart Link Analysis**: Bidirectional link relationship tracking with incoming/outgoing link counts
-- **MongoDB Integration**: Efficient data storage with strategic indexing and bulk operations
-- **Performance Monitoring**: Real-time progress tracking with ETA calculations and processing rates
-- **Fault Tolerance**: Robust error handling with configurable retry logic
-- **RESTful API**: Clean API endpoints for crawling control and data retrieval
-
-## ⚡ Performance Stats
-
-- **Processing Speed**: 6-8 pages/second (compared to previous 0.68 pages/second)
-- **Crawl Time**: Under 10 minutes for 3,500+ pages (down from 87 minutes)
-- **Concurrency**: 50 simultaneous requests with optimized timeouts
-- **Database**: Bulk operations for maximum efficiency
+- **Comprehensive Crawling**: Fetches all pages from Edzy.ai sitemap and extracts HTML content
+- **Link Analysis**: Classifies links as internal/external and tracks incoming/outgoing relationships
+- **MongoDB Integration**: Uses MongoDB Atlas with proper indexing and connection pooling
+- **Rate Limiting**: Implements intelligent rate limiting to prevent server overload
+- **Error Handling**: Comprehensive error handling with Winston logging
+- **Input Validation**: Robust input validation using express-validator
+- **Security**: Helmet.js security headers and CORS protection
+- **Caching**: Redis-like caching for improved performance
+- **API Documentation**: Complete Bruno collection for testing
 
 ## 🛠️ Tech Stack
 

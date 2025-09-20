@@ -8,67 +8,57 @@ const { AppError } = require('../middleware/errorHandler');
 class CrawlerService {
   constructor() {
     this.sitemapService = new SitemapService();
-    // AGGRESSIVE PERFORMANCE SETTINGS
-    this.concurrentRequests = parseInt(process.env.CONCURRENT_REQUESTS) || 50; // Increased from 15 to 50
-    this.requestTimeout = parseInt(process.env.REQUEST_TIMEOUT) || 8000; // Reduced from 15s to 8s
-    this.retryAttempts = parseInt(process.env.RETRY_ATTEMPTS) || 1; // Reduced from 2 to 1
-    this.delay = parseInt(process.env.BATCH_DELAY) || 100; // Reduced from 500ms to 100ms
-    this.fastMode = process.env.FAST_MODE === 'true' || true; // Enable fast mode by default
+    this.concurrentRequests = parseInt(process.env.CONCURRENT_REQUESTS) || 15; // Increased from 5
+    this.requestTimeout = parseInt(process.env.REQUEST_TIMEOUT) || 15000; // Reduced from 30s
+    this.retryAttempts = parseInt(process.env.RETRY_ATTEMPTS) || 2; // Reduced from 3
+    this.delay = 500; // Reduced from 1000ms to 500ms
   }
 
   async crawlPage(url, forceRecrawl = false) {
     const startTime = Date.now();
     
     try {
-      // Quick check without excessive logging for performance
+      logger.info(`Crawling page: ${url}`);
+      
+      // Check if page is already completed (unless forced)
       if (!forceRecrawl) {
-        const existingPage = await Page.findOne({ url, crawlStatus: 'completed' }).lean();
+        const existingPage = await Page.findOne({ url, crawlStatus: 'completed' });
         if (existingPage) {
+          logger.info(`Skipping already crawled page: ${url}`);
           return existingPage;
         }
       }
       
-      // BULK UPDATE - Mark as crawling (faster than individual updates)
-      await Page.updateOne(
+      // Update page status to crawling
+      await Page.findOneAndUpdate(
         { url },
         { crawlStatus: 'crawling', lastCrawled: new Date() },
-        { upsert: true }
+        { upsert: true, new: true }
       );
 
-      // OPTIMIZED HTTP REQUEST
       const response = await axios.get(url, {
         timeout: this.requestTimeout,
         headers: {
-          'User-Agent': 'Edzy-Crawler/1.0',
-          'Accept': 'text/html',
-          'Accept-Encoding': 'gzip, deflate', // Enable compression
-          'Connection': 'keep-alive' // Reuse connections
-        },
-        maxRedirects: 3, // Limit redirects
-        validateStatus: (status) => status < 400 // Accept any non-error status
+          'User-Agent': 'Edzy-Crawler/1.0 (+https://edzy.ai/bot)'
+        }
       });
 
       const responseTime = Date.now() - startTime;
+      const $ = cheerio.load(response.data);
       
-      // FAST HTML PARSING - Only extract what we need
-      const $ = cheerio.load(response.data, {
-        xmlMode: false,
-        decodeEntities: false, // Faster parsing
-        lowerCaseAttributeNames: false // Faster parsing
-      });
+      // Extract page metadata
+      const title = $('title').text().trim() || '';
+      const description = $('meta[name="description"]').attr('content') || '';
       
-      // OPTIMIZED EXTRACTION - Minimal DOM traversal
-      const title = $('title').first().text().trim().substring(0, 200) || '';
-      const description = $('meta[name="description"]').first().attr('content')?.substring(0, 500) || '';
+      // Extract all links
+      const links = this.extractLinks($, url);
       
-      // FAST LINK EXTRACTION
-      const links = this.fastExtractLinks($, url);
-      
-      // BULK UPDATE - Single database operation
+      // Prepare page data (don't store HTML for faster processing)
       const pageData = {
         url,
         title,
         description,
+        // html: response.data, // Commented out for faster crawling
         outgoingLinks: links,
         crawlStatus: 'completed',
         statusCode: response.status,
@@ -76,30 +66,29 @@ class CrawlerService {
         lastCrawled: new Date()
       };
 
+      // Save page data
       const page = await Page.findOneAndUpdate(
         { url },
         pageData,
-        { upsert: true, new: false, lean: true } // Don't return the document for speed
+        { upsert: true, new: true }
       );
 
-      // ASYNC INCOMING LINKS UPDATE - Don't wait for it
-      setImmediate(() => this.updateIncomingLinksAsync(url, links));
+      // Update incoming links for all linked pages
+      await this.updateIncomingLinks(url, links);
 
-      if (!this.fastMode) {
-        logger.info(`Successfully crawled: ${url} (${responseTime}ms)`);
-      }
-      
+      logger.info(`Successfully crawled: ${url} (${responseTime}ms)`);
       return page;
 
     } catch (error) {
       const responseTime = Date.now() - startTime;
+      logger.error(`Error crawling ${url}:`, error);
       
-      // FAST ERROR UPDATE
-      await Page.updateOne(
+      // Update page with error status
+      await Page.findOneAndUpdate(
         { url },
         {
           crawlStatus: 'failed',
-          crawlError: error.message?.substring(0, 500) || 'Unknown error',
+          crawlError: error.message,
           responseTime,
           statusCode: error.response?.status || 0,
           lastCrawled: new Date()
@@ -107,99 +96,80 @@ class CrawlerService {
         { upsert: true }
       );
 
-      // Don't throw in fast mode - just log and continue
-      if (this.fastMode) {
-        logger.warn(`Failed to crawl ${url}: ${error.message}`);
-        return null;
-      }
-      
       throw new AppError(`Failed to crawl ${url}: ${error.message}`, 500);
     }
   }
 
-  // FAST LINK EXTRACTION - Optimized for speed
-  fastExtractLinks($, baseUrl) {
+  extractLinks($, baseUrl) {
     const links = [];
     const seenUrls = new Set();
-    
-    // Only check href attributes, minimal processing
-    $('a[href]').each((_, element) => {
+
+    $('a[href]').each((index, element) => {
       const href = $(element).attr('href');
+      const anchor = $(element).text().trim();
+      
       if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) {
         return;
       }
+
+      const normalizedUrl = this.sitemapService.normalizeUrl(href, baseUrl);
       
-      try {
-        const normalizedUrl = this.sitemapService.normalizeUrl(href, baseUrl);
-        if (normalizedUrl && !seenUrls.has(normalizedUrl)) {
-          seenUrls.add(normalizedUrl);
-          
-          const linkType = this.sitemapService.isInternalUrl(normalizedUrl) ? 'internal' : 'external';
-          links.push({
-            url: normalizedUrl,
-            type: linkType,
-            anchor: $(element).text().trim().substring(0, 100) || '' // Limit anchor text
-          });
-        }
-      } catch (error) {
-        // Skip invalid URLs silently in fast mode
+      if (normalizedUrl && !seenUrls.has(normalizedUrl)) {
+        seenUrls.add(normalizedUrl);
+        
+        const linkType = this.sitemapService.isInternalUrl(normalizedUrl) ? 'internal' : 'external';
+        
+        links.push({
+          url: normalizedUrl,
+          type: linkType,
+          anchor: anchor.substring(0, 500) // Limit anchor text length
+        });
       }
     });
-    
+
     return links;
   }
 
-  extractLinks($, baseUrl) {
-    return this.fastExtractLinks($, baseUrl);
-  }
-
-  // ASYNC INCOMING LINKS UPDATE - Non-blocking
-  async updateIncomingLinksAsync(sourceUrl, links) {
+  async updateIncomingLinks(sourceUrl, outgoingLinks) {
     try {
-      const internalLinks = links.filter(link => link.type === 'internal');
-      if (!internalLinks || internalLinks.length === 0) return;
+      const internalLinks = outgoingLinks.filter(link => link.type === 'internal');
       
-      // BULK OPERATION - Update all at once
-      const bulkOps = internalLinks.map(link => {
+      for (const link of internalLinks) {
+        // Extract domain from URL for upsert case
         const url = new URL(link.url);
         const domain = url.hostname;
         
-        return {
-          updateOne: {
-            filter: { url: link.url },
-            update: {
-              $addToSet: { incomingLinks: sourceUrl },
-              $setOnInsert: { 
-                domain: domain,
-                crawlStatus: 'pending',
-                outgoingLinks: [],
-                incomingLinksCount: 0
-              }
-            },
-            upsert: true
+        await Page.findOneAndUpdate(
+          { url: link.url },
+          { 
+            $addToSet: { incomingLinks: sourceUrl },
+            $setOnInsert: { 
+              domain: domain,
+              crawlStatus: 'pending',
+              outgoingLinks: [],
+              incomingLinksCount: 0
+            }
+          },
+          { upsert: true }
+        );
+      }
+
+      // Update incoming links count for all affected pages in a separate operation
+      for (const link of internalLinks) {
+        try {
+          const page = await Page.findOne({ url: link.url });
+          if (page) {
+            await Page.findOneAndUpdate(
+              { url: link.url },
+              { incomingLinksCount: page.incomingLinks.length }
+            );
           }
-        };
-      });
-      
-      if (bulkOps.length > 0) {
-        await Page.bulkWrite(bulkOps, { ordered: false }); // Faster unordered
-        
-        // Update incoming links count in bulk
-        const countUpdates = internalLinks.map(link => ({
-          updateOne: {
-            filter: { url: link.url },
-            update: [
-              { $set: { incomingLinksCount: { $size: "$incomingLinks" } } }
-            ]
-          }
-        }));
-        
-        if (countUpdates.length > 0) {
-          await Page.bulkWrite(countUpdates, { ordered: false });
+        } catch (updateError) {
+          logger.warn(`Failed to update incoming links count for ${link.url}:`, updateError.message);
         }
       }
     } catch (error) {
-      logger.warn(`Failed to update incoming links for ${sourceUrl}: ${error.message}`);
+      logger.error('Error updating incoming links:', error);
     }
   }
 
@@ -231,57 +201,46 @@ class CrawlerService {
         logger.info(`Skipping ${skippedPages} already completed pages. Processing ${urlsToProcess.length} remaining pages.`);
       }
 
-      // Process URLs in batches with aggressive concurrency
+      // Process URLs in batches to avoid overwhelming the server
       for (let i = 0; i < urlsToProcess.length; i += this.concurrentRequests) {
         const batchStartTime = Date.now();
         const batch = urlsToProcess.slice(i, i + this.concurrentRequests);
         
         const promises = batch.map(async (url) => {
           try {
-            const result = await this.crawlPage(url, forceRecrawl);
-            if (result || result === null) { // null means failed but handled in fast mode
-              completedPages++;
-            } else {
-              failedPages++;
-            }
+            await this.crawlPage(url, forceRecrawl);
+            completedPages++;
           } catch (error) {
             failedPages++;
-            if (!this.fastMode) {
-              logger.error(`Failed to crawl ${url}:`, error);
-            }
+            logger.error(`Failed to crawl ${url}:`, error);
           }
         });
 
         await Promise.allSettled(promises);
         
-        // OPTIMIZED PROGRESS REPORTING
+        // Progress reporting after each batch completion
         const batchTime = Math.round((Date.now() - batchStartTime) / 1000);
         const totalProcessed = completedPages + failedPages;
         const currentBatchNumber = Math.floor(i / this.concurrentRequests) + 1;
         const totalBatches = Math.ceil(urlsToProcess.length / this.concurrentRequests);
         const pagesLeft = urlsToProcess.length - totalProcessed;
         const batchesLeft = totalBatches - currentBatchNumber;
-        const rate = totalProcessed / ((Date.now() - startTime) / 1000);
-        const eta = pagesLeft > 0 ? Math.round(pagesLeft / rate / 60) : 0;
         
-        // FAST MODE - Less verbose logging
-        if (this.fastMode && currentBatchNumber % 5 === 0) {
-          logger.info(`🚀 FAST CRAWL - Batch ${currentBatchNumber}/${totalBatches} | Rate: ${rate.toFixed(1)} pages/s | ETA: ${eta}min | Remaining: ${pagesLeft}`);
-        } else if (!this.fastMode) {
-          logger.info(`⚡ Batch ${currentBatchNumber}/${totalBatches} completed in ${batchTime}s | Processed: ${totalProcessed} | 📄 Pages left: ${pagesLeft} | 📦 Batches left: ${batchesLeft}`);
-        }
+        // Log batch completion with remaining pages and timing
+        logger.info(`⚡ Batch ${currentBatchNumber}/${totalBatches} completed in ${batchTime}s | Processed: ${totalProcessed} | 📄 Pages left: ${pagesLeft} | 📦 Batches left: ${batchesLeft}`);
         
-        // MINIMAL DELAY - Fast processing
+        // Add delay between batches (reduced)
         if (i + this.concurrentRequests < urlsToProcess.length) {
           await this.sleep(this.delay);
         }
 
-        // REDUCED PROGRESS REPORTING - Every 100 pages in fast mode, 50 in normal
-        const reportInterval = this.fastMode ? 100 : 50;
-        if (totalProcessed % reportInterval === 0 || i + this.concurrentRequests >= urlsToProcess.length) {
+        // Detailed progress reporting every 50 pages or at completion
+        if (totalProcessed % 50 === 0 || i + this.concurrentRequests >= urlsToProcess.length) {
           const percentage = (totalProcessed / urlsToProcess.length * 100).toFixed(1);
+          const avgTime = urlsToProcess.length > 0 ? (Date.now() - startTime) / totalProcessed : 0;
+          const eta = Math.round(pagesLeft * avgTime / 1000 / 60);
           
-          logger.info(`📊 PROGRESS: ${totalProcessed}/${urlsToProcess.length} (${percentage}%) | ✅ Success: ${completedPages} | ❌ Failed: ${failedPages} | ⏭️ Skipped: ${skippedPages} | ⏱️ ETA: ${eta}min | � Rate: ${rate.toFixed(1)} pages/s`);
+          logger.info(`📊 PROGRESS REPORT: ${totalProcessed}/${urlsToProcess.length} (${percentage}%) | ✅ Success: ${completedPages} | ❌ Failed: ${failedPages} | ⏭️ Skipped: ${skippedPages} | ⏱️ ETA: ${eta} minutes | 📄 Pages remaining: ${pagesLeft}`);
         }
       }
 
